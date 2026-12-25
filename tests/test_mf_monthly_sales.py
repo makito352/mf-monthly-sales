@@ -12,6 +12,7 @@ from mf_monthly_sales import (  # noqa: E402
     MonthPlan,
     build_payload,
     classify_month,
+    get_api_key,
     iter_months,
     month_end,
     parse_ym,
@@ -150,6 +151,48 @@ class TestPlanMonths(unittest.TestCase):
             client.calls,
             [(date(2026, 12, 1), date(2026, 12, 31)), (date(2027, 1, 1), date(2027, 1, 31))],
         )
+
+
+class FakeBackend:
+    pass
+
+
+class PlaintextKeyring(FakeBackend):
+    pass
+
+
+class FakeKeyring:
+    def __init__(self, password=None, backend=None):
+        self.password = password
+        self.backend = backend or FakeBackend()
+        self.calls = []
+
+    def get_keyring(self):
+        return self.backend
+
+    def get_password(self, service, username):
+        self.calls.append((service, username))
+        return self.password
+
+
+class TestGetApiKey(unittest.TestCase):
+    def test_env_takes_precedence(self):
+        fake = FakeKeyring(password="from-store")
+        self.assertEqual(get_api_key({"MF_API_KEY": " from-env "}, fake), "from-env")
+        self.assertEqual(fake.calls, [])
+
+    def test_from_credential_store(self):
+        fake = FakeKeyring(password="from-store")
+        self.assertEqual(get_api_key({}, fake), "from-store")
+        self.assertEqual(fake.calls, [("mf-monthly-sales", "MF_API_KEY")])
+
+    def test_missing_everywhere(self):
+        self.assertEqual(get_api_key({}, FakeKeyring(password=None)), "")
+
+    def test_plaintext_backend_is_rejected(self):
+        fake = FakeKeyring(password="secret", backend=PlaintextKeyring())
+        with self.assertRaises(AppError):
+            get_api_key({}, fake)
 
 
 if __name__ == "__main__":

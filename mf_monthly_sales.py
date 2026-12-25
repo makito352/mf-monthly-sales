@@ -10,12 +10,15 @@
 - 登録前にその月の既存仕訳を確認し、登録済みなら表示してスキップする。
   判定が曖昧な既存仕訳がある月は、二重登録を避けるため登録せず「要確認」と表示する
   （--force で登録できる）。
-- 認証は APIキー方式。APIキーは環境変数 MF_API_KEY に入れる（コードや設定ファイルに書かない）。
+- 認証は APIキー方式。APIキーは環境変数 MF_API_KEY か、OSの資格情報ストア
+  （Windows資格情報マネージャー / macOSキーチェーン / LinuxのSecret Service。
+  要 `pip install keyring`）から読む。コードや設定ファイルには書かない。
 - 金額・科目・税区分などは config.json で指定する（config.example.json 参照）。
   金額は「税込金額」で指定する。API へ送る value は税込として解釈され、
   税抜経理の場合はマネーフォワード側で税抜金額へ展開される。
 
-外部ライブラリは使わない（Python 3.11 以上の標準ライブラリのみ）。
+Python 3.11 以上の標準ライブラリだけで動く。OSの資格情報ストアから
+APIキーを読む場合のみ、任意で `keyring` ライブラリを使う。
 """
 
 from __future__ import annotations
@@ -159,6 +162,60 @@ def load_config(path: str | None) -> Config:
 
 
 # ---------------------------------------------------------------------------
+# APIキーの取得（環境変数 -> OSの資格情報ストア）
+# ---------------------------------------------------------------------------
+
+KEYRING_SERVICE = "mf-monthly-sales"
+KEYRING_USERNAME = "MF_API_KEY"
+
+
+def _load_keyring():
+    try:
+        import keyring
+    except ImportError:
+        return None
+    return keyring
+
+
+def get_api_key(environ=None, keyring_module=None) -> str:
+    """APIキーを取得する。環境変数 MF_API_KEY を優先し、なければ
+    OSの資格情報ストア（keyring ライブラリ経由）から読む。
+
+    保管庫が使えない環境で keyring が平文ファイル保存の代替バックエンドに
+    落ちている場合は、平文保存を避けるため使わずにエラーにする。
+    """
+    environ = os.environ if environ is None else environ
+    from_env = (environ.get("MF_API_KEY") or "").strip()
+    if from_env:
+        return from_env
+
+    keyring = _load_keyring() if keyring_module is None else keyring_module
+    if keyring is None:
+        return ""
+    try:
+        backend = keyring.get_keyring()
+        backend_name = f"{type(backend).__module__}.{type(backend).__name__}".lower()
+        if "plaintext" in backend_name or backend_name.startswith("keyrings.alt"):
+            raise AppError(
+                "OSの資格情報ストアが使えず、keyring が平文ファイル保存の"
+                "代替バックエンドになっています。平文保存を避けるため中断しました。"
+                "`python -m keyring diagnose` でバックエンドを確認するか、"
+                "環境変数 MF_API_KEY を使ってください。"
+            )
+        if "fail" in backend_name:
+            return ""
+        return (keyring.get_password(KEYRING_SERVICE, KEYRING_USERNAME) or "").strip()
+    except AppError:
+        raise
+    except Exception as e:  # 保管庫がロックされている等
+        raise AppError(
+            f"OSの資格情報ストアからAPIキーを読めませんでした: {e}。"
+            "保管庫のロック解除や `python -m keyring diagnose` を確認するか、"
+            "環境変数 MF_API_KEY を使ってください。"
+        ) from e
+
+
+# ---------------------------------------------------------------------------
 # マネーフォワード クラウド会計API クライアント
 # ---------------------------------------------------------------------------
 
@@ -214,7 +271,7 @@ class MoneyForwardClient:
         if status != 200 or "access_token" not in payload:
             raise AppError(
                 f"APIキーの認証に失敗しました（HTTP {status}）。"
-                "環境変数 MF_API_KEY と、アプリポータルでのAPIキー設定を確認してください。"
+                "保存したAPIキーと、アプリポータルでのAPIキー設定を確認してください。"
                 f" 応答: {json.dumps(payload, ensure_ascii=False)[:300]}"
             )
         self._token = payload["access_token"]
@@ -478,11 +535,13 @@ def run(args) -> int:
     if args.office_code:
         config.office_code = args.office_code
 
-    api_key = os.environ.get("MF_API_KEY", "").strip()
+    api_key = get_api_key()
     if not api_key:
         raise AppError(
-            "環境変数 MF_API_KEY が設定されていません。"
-            "アプリポータルでAPIキーを発行し、環境変数に入れてください（README参照）。"
+            "APIキーが見つかりません。環境変数 MF_API_KEY に入れるか、"
+            "`pip install keyring` のうえ "
+            "`python -m keyring set mf-monthly-sales MF_API_KEY` で"
+            "OSの資格情報ストアに保存してください（README参照）。"
         )
     client = MoneyForwardClient(api_key, config.office_code)
 
