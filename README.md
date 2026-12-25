@@ -128,3 +128,7 @@ python -m unittest discover -s tests -v
 ```
 
 API仕様: [マネーフォワード クラウド会計API](https://developers.api-accounting.moneyforward.com/)
+
+## ライセンス
+
+[MIT License](LICENSE)
